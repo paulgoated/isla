@@ -1,6 +1,6 @@
 [package]
 name = "isla"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 # The in-app update check and one-click update read releases from here.
 repository = "https://github.com/paulgoated/isla"

@@ -18,6 +18,8 @@ pub const BANDS: usize = 4;
 const N: usize = 1024;
 /// Band edges in Hz.
 const EDGES: [f32; BANDS + 1] = [30.0, 150.0, 600.0, 2500.0, 10000.0];
+/// Dynamic range shown by a bar, below the band's recent peak.
+const RANGE_DB: f32 = 15.0;
 
 #[derive(Default)]
 pub struct Viz {
@@ -173,7 +175,8 @@ struct Analyzer {
     pos: usize,
     rate: f32,
     window: Vec<f32>,
-    gain: [f32; BANDS],
+    /// Recent peak of each band in dB.
+    peak: [f32; BANDS],
     last: [f32; BANDS],
 }
 
@@ -184,7 +187,7 @@ impl Analyzer {
             pos: 0,
             rate: 48000.0,
             window: (0..N).map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / (N - 1) as f32).cos()).collect(),
-            gain: [1e-3; BANDS],
+            peak: [-60.0; BANDS],
             last: [0.0; BANDS],
         }
     }
@@ -224,14 +227,16 @@ impl Analyzer {
             let hi = ((EDGES[b + 1] / hz) as usize).clamp(lo + 1, N / 2);
             (lo..hi).map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt()).sum::<f32>() / (hi - lo) as f32
         });
-        let strongest = energy.iter().copied().fold(0.0, f32::max);
+        let db: [f32; BANDS] = energy.map(|e| 20.0 * (e + 1e-9).log10());
+        let strongest = db.iter().copied().fold(f32::MIN, f32::max);
         let mut out = [0.0; BANDS];
         for b in 0..BANDS {
-            // Automatic gain: the loudest recent value of each band is full
-            // height, forgotten over a few seconds. The floor tied to the
-            // strongest band keeps near-empty bands from being blown up.
-            self.gain[b] = (self.gain[b] * 0.996).max(energy[b]).max(strongest * 0.15).max(1e-3);
-            out[b] = (energy[b] / self.gain[b]).powf(0.8) * loud;
+            // Each band is scaled to its own recent peak (falling ~8 dB/s),
+            // so treble moves as visibly as bass. Bands far below the
+            // strongest one are only spectral leakage and stay down.
+            self.peak[b] = (self.peak[b] - 0.12).max(db[b]);
+            let lvl = (db[b] - (self.peak[b] - RANGE_DB)) / RANGE_DB;
+            out[b] = if db[b] < strongest - 60.0 { 0.0 } else { lvl.clamp(0.0, 1.0) * loud };
         }
         self.last = out;
         out
@@ -299,7 +304,7 @@ mod tests {
     fn live_capture() {
         let v = spawn();
         v.want.store(true, Ordering::Relaxed);
-        for _ in 0..8 {
+        for _ in 0..16 {
             std::thread::sleep(Duration::from_millis(150));
             println!("ok={} levels={:?}", v.ok.load(Ordering::Relaxed), v.levels().map(|x| (x * 100.0).round() / 100.0));
         }
