@@ -5,11 +5,15 @@ use std::ffi::c_void;
 use std::time::Instant;
 use windows::core::{s, w, Interface, Result, GUID, HRESULT, HSTRING, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{CloseHandle, HMODULE};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCapture, eCommunications, eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
     MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
@@ -339,6 +343,98 @@ impl Audio {
             release(p);
             res
         }
+    }
+}
+
+/// Per-app volume (one entry per executable, all its sessions combined).
+#[derive(Clone, Debug, Default)]
+pub struct AppVolume {
+    /// Full path of the executable (key and icon source).
+    pub path: String,
+    pub volume: f32,
+    pub muted: bool,
+    /// Some session of the app is playing right now.
+    pub active: bool,
+}
+
+impl Audio {
+    /// Audio sessions on the default output, as (exe path, volume, active).
+    fn sessions(&self) -> Result<Vec<(String, ISimpleAudioVolume, bool)>> {
+        unsafe {
+            let dev = self.en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
+            let list = mgr.GetSessionEnumerator()?;
+            let mut out = Vec::new();
+            for i in 0..list.GetCount()? {
+                let Ok(ctl) = list.GetSession(i) else { continue };
+                let Ok(c2) = ctl.cast::<IAudioSessionControl2>() else { continue };
+                // S_OK (0) means "this is the system sounds session".
+                if c2.IsSystemSoundsSession().0 == 0 {
+                    continue;
+                }
+                let state = ctl.GetState().unwrap_or(AudioSessionStateExpired);
+                if state == AudioSessionStateExpired {
+                    continue;
+                }
+                let pid = c2.GetProcessId().unwrap_or(0);
+                let Some(path) = process_path(pid) else { continue };
+                let Ok(vol) = ctl.cast::<ISimpleAudioVolume>() else { continue };
+                out.push((path, vol, state == AudioSessionStateActive));
+            }
+            Ok(out)
+        }
+    }
+
+    /// Apps with an audio session, grouped by executable.
+    pub fn app_volumes(&self) -> Vec<AppVolume> {
+        let mut apps: Vec<AppVolume> = Vec::new();
+        for (path, vol, active) in self.sessions().unwrap_or_default() {
+            let (v, m) = unsafe { (vol.GetMasterVolume().unwrap_or(1.0), vol.GetMute().map(|b| b.as_bool()).unwrap_or(false)) };
+            match apps.iter_mut().find(|a| a.path.eq_ignore_ascii_case(&path)) {
+                Some(a) => {
+                    // Show the loudest session of the app.
+                    if active && !a.active || v > a.volume {
+                        a.volume = v;
+                        a.muted = m;
+                    }
+                    a.active |= active;
+                }
+                None => apps.push(AppVolume { path, volume: v, muted: m, active }),
+            }
+        }
+        apps
+    }
+
+    /// Sets volume and/or mute on every session of the app at `path`.
+    pub fn set_app(&self, path: &str, volume: Option<f32>, mute: Option<bool>) -> Result<()> {
+        for (p, vol, _) in self.sessions()? {
+            if p.eq_ignore_ascii_case(path) {
+                unsafe {
+                    if let Some(v) = volume {
+                        vol.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null())?;
+                    }
+                    if let Some(m) = mute {
+                        vol.SetMute(m, std::ptr::null())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn process_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        ok.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 

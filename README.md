@@ -18,15 +18,16 @@ Ringan: satu file exe sekitar 1 MB, tanpa runtime, sekitar 0,4% CPU saat musik d
 ## Fitur
 
 **Notch kecil**
-- Jam + cuaca (atau baterai di laptop). Saat musik diputar, tampil album art + equalizer + **lirik sinkron**.
+- Jam + cuaca (atau baterai di laptop). Saat musik diputar, tampil album art + **visualizer yang mengikuti suara asli** + **lirik sinkron**.
 - Timer fokus, pengingat, atau stopwatch yang sedang berjalan.
 - Titik oranye/hijau di samping notch saat mic/kamera sedang dipakai, seperti di iPhone.
 
-**Hover → membesar, 6 tab**
+**Hover → membesar, 7 tab**
 | Tab | Isi |
 |---|---|
 | **Beranda** | Media yang diputar (album art, judul berjalan, seek, prev/play/next, ganti sumber Spotify/YouTube/…) atau jam besar + cuaca, shortcut app, timer fokus |
 | **Sistem** | CPU, RAM, GPU NVIDIA (pemakaian, suhu, VRAM), unduh/unggah, volume, mic, ganti output audio, cuaca, ping + grafik |
+| **Kontrol** | Volume per app (klik ikon = mute, scroll/klik bar = atur), tombol cepat Wi-Fi, Bluetooth, tema gelap/terang, layar tetap nyala, kunci PC |
 | **Alat** | Stopwatch, pengingat cepat (5 menit–1 jam), alarm, screenshot layar penuh / pilih area |
 | **Clip** | Riwayat clipboard (teks & gambar). Klik = salin lagi. Hanya di memori, isi dari password manager dilewati |
 | **Shelf** | Seret file ke notch untuk disimpan sementara. Klik = buka, seret keluar = salin/pindah, klik kanan = hapus |
@@ -89,6 +90,6 @@ Perintah tambahan untuk pengembangan:
 - Win32 layered window + `UpdateLayeredWindow` untuk transparansi per-pixel
 - [tiny-skia](https://github.com/RazrFalcon/tiny-skia) untuk menggambar, [fontdue](https://github.com/mooman219/fontdue) untuk teks (font Segoe UI sistem)
 - WinRT: `GlobalSystemMediaTransportControls` (media), `UserNotificationListener` (notifikasi), `BitmapDecoder` (album art)
-- Core Audio (volume, mic, output), NVML (GPU NVIDIA), IP Helper (jaringan), OLE drag & drop (shelf)
+- Core Audio (volume, mic, output, volume per app, WASAPI loopback + FFT untuk visualizer), `Windows.Devices.Radios` (Wi-Fi/Bluetooth), NVML (GPU NVIDIA), IP Helper (jaringan), OLE drag & drop (shelf)
 
 Hanya untuk Windows 10/11.

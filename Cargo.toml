@@ -1,6 +1,6 @@
 [package]
 name = "isla"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # The in-app update check and one-click update read releases from here.
 repository = "https://github.com/paulgoated/isla"
@@ -19,6 +19,7 @@ version = "0.62"
 features = [
     "ApplicationModel",
     "Devices_Geolocation",
+    "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
     "Graphics_Imaging",
@@ -36,6 +37,7 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Shutdown",
     "Win32_System_SystemServices",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",

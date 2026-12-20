@@ -163,6 +163,14 @@ impl Canvas<'_> {
         }
     }
 
+    /// Draws `f` with everything faded by `a`.
+    pub fn alpha_scope(&mut self, a: f32, f: impl FnOnce(&mut Self)) {
+        let old = self.alpha;
+        self.alpha *= a;
+        f(self);
+        self.alpha = old;
+    }
+
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
         self.fill(rrect_path(x, y, w, h, r), c);
     }
@@ -517,19 +525,22 @@ impl Canvas<'_> {
         }
     }
 
-    /// Animated equalizer bars inside (x, y, w, h).
-    pub fn equalizer(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, playing: bool, c: Rgba) {
+    /// Equalizer bars inside (x, y, w, h): live band levels when the
+    /// visualizer runs, else a synthetic animation while playing.
+    pub fn equalizer(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, playing: bool, bands: Option<[f32; 4]>, c: Rgba) {
         let n = 4;
         let bw = w / (n as f32 * 1.6 - 0.6);
         let freqs = [7.3, 9.1, 6.2, 8.4];
         let phases = [0.0, 1.7, 3.1, 4.6];
         for i in 0..n {
-            let lvl = if playing {
-                let a = (t * freqs[i] + phases[i]).sin().abs();
-                let b = (t * freqs[i] * 0.53 + phases[i] * 2.0).sin().abs();
-                0.25 + 0.75 * (a * 0.6 + b * 0.4)
-            } else {
-                0.22
+            let lvl = match (playing, bands) {
+                (true, Some(b)) => 0.22 + 0.78 * b[i].clamp(0.0, 1.0),
+                (true, None) => {
+                    let a = (t * freqs[i] + phases[i]).sin().abs();
+                    let b = (t * freqs[i] * 0.53 + phases[i] * 2.0).sin().abs();
+                    0.25 + 0.75 * (a * 0.6 + b * 0.4)
+                }
+                (false, _) => 0.22,
             };
             let bh = (h * lvl).max(bw);
             let bx = x + i as f32 * bw * 1.6;

@@ -4,6 +4,7 @@
 
 use crate::anim::{approach, Spring};
 use crate::clip;
+use crate::quick::{self, Toggle};
 use crate::config::{self, Config};
 use crate::draw::*;
 use crate::settings::{self, Settings};
@@ -12,6 +13,7 @@ use crate::system;
 use crate::text::Fonts;
 use crate::views::{self, Ctx};
 use crate::worker::{Cmd, Shared};
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -83,6 +85,7 @@ impl Layout {
 pub enum Tab {
     Home,
     System,
+    Control,
     Tools,
     Clip,
     Shelf,
@@ -136,6 +139,10 @@ pub enum Action {
     ClipItem(usize),
     ClipClear,
     OpenUpdate,
+    Quick(Toggle),
+    /// Volume slider / mute (icon) of the n-th app in the mixer.
+    AppVol(usize),
+    AppMute(usize),
 }
 
 pub struct FocusTimer {
@@ -258,6 +265,13 @@ pub struct App {
     done_minutes: u32,
 
     snap: Shared,
+    /// Loopback visualizer and its smoothed band levels.
+    viz: Arc<crate::viz::Viz>,
+    bands: [f32; crate::viz::BANDS],
+    /// "Layar tetap nyala" quick toggle.
+    awake: bool,
+    /// Icons of apps in the mixer, by exe path (None = no icon).
+    app_icons: HashMap<String, Option<Pixmap>>,
     fullscreen: bool,
     next_fs_check: Instant,
     next_topmost: Instant,
@@ -325,6 +339,10 @@ impl App {
             dragging_out: false,
             drag_start: None,
             shortcut_icons: Vec::new(),
+            viz: crate::viz::spawn(),
+            bands: [0.0; crate::viz::BANDS],
+            awake: false,
+            app_icons: HashMap::new(),
             hud: None,
             seen_vol: 0,
             seen_track: 0,
@@ -702,6 +720,9 @@ impl App {
         if f.system {
             t.push(Tab::System);
         }
+        if f.controls {
+            t.push(Tab::Control);
+        }
         if f.tools {
             t.push(Tab::Tools);
         }
@@ -843,6 +864,17 @@ impl App {
             self.timer_minutes = m.clamp(5, 120) as u32;
             return;
         }
+        if let Some(Action::AppVol(i) | Action::AppMute(i)) = self.hit(x, y) {
+            let mut sh = self.shared.lock().unwrap();
+            if let Some((_, a)) = sh.apps.get_mut(i) {
+                a.volume = (a.volume + steps * 0.05).clamp(0.0, 1.0);
+                if a.volume > 0.0 {
+                    a.muted = false;
+                }
+                let _ = self.tx.send(Cmd::AppVolume(a.path.clone(), a.volume));
+            }
+            return;
+        }
         if self.hit(x, y) == Some(Action::Alarm) {
             let step = if steps > 0.0 { 5 } else { -5 };
             let total = (self.alarm.hour as i32 * 60 + self.alarm.minute as i32 + step).rem_euclid(24 * 60);
@@ -947,6 +979,48 @@ impl App {
             Action::ClipItem(i) => self.clip.restore(i, self.hwnd),
             Action::ClipClear => self.clip.clear(),
             Action::OpenUpdate => self.install_update(),
+            Action::Quick(t) => match t {
+                Toggle::Awake => {
+                    self.awake = !self.awake;
+                    quick::keep_awake(self.awake);
+                }
+                Toggle::Lock => {
+                    self.expanded = false;
+                    quick::lock();
+                }
+                Toggle::Wifi | Toggle::Bluetooth | Toggle::Dark => {
+                    // Optimistic flip; the worker re-reads the real state.
+                    let mut sh = self.shared.lock().unwrap();
+                    let q = &mut sh.quick;
+                    match t {
+                        Toggle::Wifi => q.wifi = q.wifi.map(|v| !v),
+                        Toggle::Bluetooth => q.bluetooth = q.bluetooth.map(|v| !v),
+                        _ => q.dark = !q.dark,
+                    }
+                    let _ = self.tx.send(Cmd::Toggle(t));
+                }
+            },
+            Action::AppVol(i) => {
+                let Some(r) = self.button_rect(a) else { return };
+                let v = ((x - r[0]) / r[2]).clamp(0.0, 1.0);
+                // Snap the ends so 0% and 100% are easy to hit.
+                let v = if v < 0.03 { 0.0 } else if v > 0.97 { 1.0 } else { v };
+                let mut sh = self.shared.lock().unwrap();
+                if let Some((_, app)) = sh.apps.get_mut(i) {
+                    app.volume = v;
+                    if v > 0.0 {
+                        app.muted = false;
+                    }
+                    let _ = self.tx.send(Cmd::AppVolume(app.path.clone(), v));
+                }
+            }
+            Action::AppMute(i) => {
+                let mut sh = self.shared.lock().unwrap();
+                if let Some((_, app)) = sh.apps.get_mut(i) {
+                    app.muted = !app.muted;
+                    let _ = self.tx.send(Cmd::AppMute(app.path.clone()));
+                }
+            }
         }
     }
 
@@ -1065,7 +1139,20 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
-        self.snap = self.shared.lock().unwrap().clone();
+        let control_open = self.expanded && self.tab == Tab::Control;
+        self.snap = {
+            let mut sh = self.shared.lock().unwrap();
+            sh.control_open = control_open;
+            sh.clone()
+        };
+        if control_open {
+            for (_, a) in self.snap.apps.iter().take(6) {
+                if !self.app_icons.contains_key(&a.path) {
+                    let icon = shelf::shell_image(&a.path, 40, true);
+                    self.app_icons.insert(a.path.clone(), icon);
+                }
+            }
+        }
         if !self.cfg.features.media {
             self.snap.media = None;
         }
@@ -1132,6 +1219,15 @@ impl App {
 
         self.vis = approach(self.vis, if self.fullscreen { 0.0 } else { 1.0 }, 10.0, dt);
 
+        // Visualizer: capture only while music plays and the notch shows.
+        let playing = self.snap.media.as_ref().is_some_and(|m| m.playing);
+        self.viz.want.store(playing && !self.fullscreen, std::sync::atomic::Ordering::Relaxed);
+        for (b, target) in self.bands.iter_mut().zip(self.viz.levels()) {
+            // Fast attack, slower release, like a VU meter.
+            let rate = if target > *b { 30.0 } else { 9.0 };
+            *b = approach(*b, target, rate, dt);
+        }
+
         self.render();
         self.present();
 
@@ -1140,11 +1236,10 @@ impl App {
             || self.shown != target
             || self.fade < 1.0
             || (self.vis > 0.0 && self.vis < 1.0);
-        let playing = self.snap.media.as_ref().is_some_and(|m| m.playing);
         let iv = if animating || self.expanded || self.hud.is_some() || self.hover_since.is_some() {
             16
         } else if playing {
-            40
+            33
         } else if self.activity() {
             100
         } else {
@@ -1486,6 +1581,9 @@ impl App {
             file_drag: self.file_drag,
             lock: self.lock_hud,
             config_msg: &self.config_msg,
+            bands: self.viz.ok.load(std::sync::atomic::Ordering::Relaxed).then_some(self.bands),
+            awake: self.awake,
+            app_icons: &self.app_icons,
         };
         let mut cv = Canvas {
             pm: &mut self.pixmap,
@@ -1538,9 +1636,18 @@ impl App {
             }
         }
         self.hud_text = "Isla_2026-11-23_21-40-12.png".into();
+        self.snap.quick = crate::quick::QuickState { wifi: Some(true), bluetooth: Some(false), dark: true };
+        self.awake = true;
+        self.snap.apps = [("Spotify", 0.8, false, true), ("Chrome", 0.55, false, true), ("Discord", 0.35, true, false), ("Riff", 1.0, false, false)]
+            .into_iter()
+            .map(|(n, v, m, a)| {
+                (n.to_string(), crate::sensors::AppVolume { path: format!("C:\\{n}.exe"), volume: v, muted: m, active: a })
+            })
+            .collect();
         for (tab, name) in [
             (Tab::Home, "tab_home"),
             (Tab::System, "tab_system"),
+            (Tab::Control, "tab_control"),
             (Tab::Tools, "tab_tools"),
             (Tab::Clip, "tab_clip"),
             (Tab::Shelf, "tab_shelf"),

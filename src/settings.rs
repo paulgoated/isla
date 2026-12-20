@@ -436,13 +436,14 @@ impl Settings {
                 ui.swatches(preview_rows_cy(3), &d.accent);
             }
             2 => {
-                let rows: [(&str, &str); 3] = [
+                let rows: [(&str, &str); 4] = [
                     ("Info dan kontrol musik", "Sampul, judul, dan tombol putar dari Spotify, YouTube, dan app lain."),
                     ("Lirik sinkron", "Baris lirik di notch. Judul dan artis dikirim ke LRCLIB."),
                     ("Bar volume", "Muncul sebentar saat volume berubah."),
+                    ("Tab Kontrol", "Volume per app, Wi-Fi, Bluetooth, tema gelap, dan layar tetap nyala."),
                 ];
                 rows_with_dividers(&mut ui, &rows, ROWS_Y);
-                for (i, f) in [0usize, 13, 10].into_iter().enumerate() {
+                for (i, f) in [0usize, 13, 10, 16].into_iter().enumerate() {
                     ui.toggle(row_cy(i), d.features.flag(f), SAction::Feature(f));
                 }
             }
@@ -775,7 +776,7 @@ fn preview(ui: &mut Ui, d: &Config) {
         .and_then(|p| p.transform(tiny_skia::Transform::from_translate(0.0, y)));
     ui.cv.fill(path, hex(0x000000));
     ui.cv.text(cx - nw / 2.0 + 10.0 * scale, y + nh / 2.0 + 4.0 * scale, 12.0 * scale, Weight::Semibold, hex(0xF2F2F2), "21:40");
-    ui.cv.equalizer(cx + nw / 2.0 - 24.0 * scale, y + 9.0 * scale, 14.0 * scale, 14.0 * scale, 1.3, true, accent);
+    ui.cv.equalizer(cx + nw / 2.0 - 24.0 * scale, y + 9.0 * scale, 14.0 * scale, 14.0 * scale, 1.3, true, None, accent);
 }
 
 fn shortcuts(ui: &mut Ui, d: &Config, icons: &[Option<Pixmap>], top: f32) {
@@ -881,11 +882,20 @@ pub fn pick_file(owner: HWND) -> Option<String> {
         ];
         let _ = dlg.SetFileTypes(&types);
         let _ = dlg.SetTitle(w!("Pilih aplikasi untuk shortcut"));
-        let programs = std::env::var("ProgramData")
-            .map(|p| format!("{p}\\Microsoft\\Windows\\Start Menu\\Programs"))
-            .unwrap_or_default();
-        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(programs), None) {
-            let _ = dlg.SetFolder(&folder);
+        // Start in the all-users Start menu and pin both Start menus
+        // (all users + this user, where per-user installs such as Discord
+        // or Riff put their shortcuts) to the top of the navigation pane.
+        let start_menu = |var: &str| {
+            let base = std::env::var(var).ok()?;
+            let path = format!("{base}\\Microsoft\\Windows\\Start Menu\\Programs");
+            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path), None).ok()
+        };
+        let common = start_menu("ProgramData");
+        if let Some(folder) = &common {
+            let _ = dlg.SetFolder(folder);
+        }
+        for folder in [start_menu("APPDATA"), common].iter().flatten() {
+            let _ = dlg.AddPlace(folder, FDAP_TOP);
         }
         dlg.Show(Some(owner)).ok()?;
         let item = dlg.GetResult().ok()?;

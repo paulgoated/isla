@@ -5,7 +5,8 @@
 use crate::config;
 use crate::notify::{Notif, Notifier};
 use crate::lyrics::Lyrics;
-use crate::sensors::{self, Audio, BtDevice, Gpu, NetSampler, Nvml};
+use crate::quick::{QuickState, Radios, Toggle};
+use crate::sensors::{self, AppVolume, Audio, BtDevice, Gpu, NetSampler, Nvml};
 use crate::update::Release;
 use crate::system::{self, Battery, CpuSampler};
 use crate::weather::WeatherNow;
@@ -87,6 +88,12 @@ pub struct Shared {
     pub source: String,
     pub lyrics: Option<Arc<Lyrics>>,
     pub update: Option<Release>,
+    /// Set by the UI while the Kontrol tab is open; the worker only reads
+    /// per-app volumes and quick settings then.
+    pub control_open: bool,
+    /// Apps with audio, playing ones first.
+    pub apps: Vec<(String, AppVolume)>,
+    pub quick: QuickState,
 }
 
 pub enum Cmd {
@@ -100,6 +107,10 @@ pub enum Cmd {
     NextOutput,
     ClearNotifs,
     NextSource,
+    /// Volume of the app with this exe path.
+    AppVolume(String, f32),
+    AppMute(String),
+    Toggle(Toggle),
 }
 
 pub fn spawn(rx: Receiver<Cmd>) -> Arc<Mutex<Shared>> {
@@ -155,6 +166,8 @@ struct Worker {
     next_bt: Instant,
     /// Media app the user picked with the source switcher.
     pinned: Option<String>,
+    radios: Radios,
+    next_control: Instant,
 }
 
 fn ticks_to_secs(t: i64) -> f64 {
@@ -197,6 +210,8 @@ impl Worker {
             next_notif: now,
             next_bt: now,
             pinned: None,
+            radios: Radios::default(),
+            next_control: now,
         }
     }
 
@@ -228,6 +243,10 @@ impl Worker {
                 self.next_bt = now + Duration::from_secs(20);
                 let bt = if f.bluetooth { sensors::bluetooth_batteries() } else { Vec::new() };
                 self.shared.lock().unwrap().bluetooth = bt;
+            }
+            if now >= self.next_control && self.shared.lock().unwrap().control_open {
+                self.next_control = now + Duration::from_millis(800);
+                self.poll_control();
             }
             if f.notifications && now >= self.next_notif {
                 self.next_notif = now + Duration::from_millis(1500);
@@ -302,6 +321,22 @@ impl Worker {
                         }
                     }
                 }
+                Cmd::AppVolume(path, v) => {
+                    if let Some(audio) = &self.audio {
+                        audio.set_app(&path, Some(v), (v > 0.0).then_some(false))?;
+                    }
+                }
+                Cmd::AppMute(path) => {
+                    if let Some(audio) = &self.audio {
+                        let muted = audio.app_volumes().iter().any(|a| a.path.eq_ignore_ascii_case(&path) && a.muted);
+                        audio.set_app(&path, None, Some(!muted))?;
+                    }
+                    self.next_control = Instant::now();
+                }
+                Cmd::Toggle(t) => {
+                    self.radios.toggle(t)?;
+                    self.next_control = Instant::now();
+                }
                 Cmd::ClearNotifs => {
                     self.shared.lock().unwrap().notifs.clear();
                 }
@@ -312,6 +347,19 @@ impl Worker {
     }
 
     // ---------------- audio ----------------
+
+    /// Per-app volumes and quick settings for the Kontrol tab.
+    fn poll_control(&mut self) {
+        let mut apps: Vec<(String, AppVolume)> = match &self.audio {
+            Some(a) => a.app_volumes().into_iter().map(|v| (pretty_app(&v.path), v)).collect(),
+            None => Vec::new(),
+        };
+        apps.sort_by(|a, b| b.1.active.cmp(&a.1.active).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        let quick = self.radios.read();
+        let mut sh = self.shared.lock().unwrap();
+        sh.apps = apps;
+        sh.quick = quick;
+    }
 
     fn refresh_endpoints(&mut self, now: Instant) {
         if now < self.endpoints_refresh {

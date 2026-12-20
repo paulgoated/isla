@@ -61,6 +61,7 @@ pub struct Features {
     pub lyrics: bool,
     pub ping: bool,
     pub bluetooth: bool,
+    pub controls: bool,
 }
 
 impl Default for Features {
@@ -82,6 +83,7 @@ impl Default for Features {
             lyrics: true,
             ping: true,
             bluetooth: true,
+            controls: true,
         }
     }
 }
@@ -105,6 +107,7 @@ impl Features {
             13 => &mut self.lyrics,
             14 => &mut self.ping,
             15 => &mut self.bluetooth,
+            16 => &mut self.controls,
             _ => return None,
         })
     }
@@ -284,6 +287,7 @@ clipboard = {clipboard}      # tab Clip: riwayat clipboard (tidak disimpan ke di
 lyrics = {lyrics}         # lirik sinkron dari LRCLIB
 ping = {ping}           # ping / latensi di tab Sistem
 bluetooth = {bluetooth}      # baterai perangkat Bluetooth
+controls = {controls}       # tab Kontrol: volume per app + Wi-Fi, Bluetooth, tema
 
 [weather]
 # Nama kota, contoh: "Jakarta". Kosong = pakai lokasi Windows.
@@ -315,6 +319,7 @@ fahrenheit = {fahrenheit}
         lyrics = f.lyrics,
         ping = f.ping,
         bluetooth = f.bluetooth,
+        controls = f.controls,
         ping_host = q(&c.ping_host),
         city = q(&c.weather.city),
         fahrenheit = c.weather.fahrenheit,

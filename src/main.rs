@@ -10,6 +10,7 @@ mod draw;
 mod lyrics;
 mod net;
 mod notify;
+mod quick;
 mod sensors;
 mod settings;
 mod shelf;
@@ -19,6 +20,7 @@ mod tray;
 mod ui;
 mod update;
 mod views;
+mod viz;
 mod weather;
 mod worker;
 

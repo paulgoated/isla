@@ -10,6 +10,8 @@ use crate::clip;
 use crate::ui::{Action, Alarm, Buttons, FocusTimer, Hud, Layout, Stopwatch, Tab};
 use crate::weather;
 use crate::worker::{Media, Shared};
+use crate::quick::Toggle;
+use std::collections::HashMap;
 use std::time::Instant;
 use tiny_skia::Pixmap;
 
@@ -39,6 +41,10 @@ pub struct Ctx<'a> {
     pub file_drag: bool,
     pub lock: (&'static str, bool),
     pub config_msg: &'a str,
+    /// Live band levels from the loopback visualizer (None = unavailable).
+    pub bands: Option<[f32; crate::viz::BANDS]>,
+    pub awake: bool,
+    pub app_icons: &'a HashMap<String, Option<Pixmap>>,
 }
 
 impl Ctx<'_> {
@@ -70,6 +76,7 @@ pub fn draw(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, layout: Layout, w: f32,
             match c.tab {
                 Tab::Home => home(cv, c, btn, w),
                 Tab::System => system_tab(cv, c, btn, w),
+                Tab::Control => control_tab(cv, c, btn, w),
                 Tab::Tools => tools_tab(cv, c, btn, w),
                 Tab::Clip => clip_tab(cv, c, btn, w),
                 Tab::Shelf => shelf_tab(cv, c, btn, w),
@@ -190,7 +197,7 @@ fn music(cv: &mut Canvas, c: &Ctx, w: f32, h: f32) {
         Some(t) => {
             cv.text_right(w - 14.0, h / 2.0 + 4.7, 13.0, Weight::Semibold, ORANGE, &timer_text(t, c.now));
         }
-        None => cv.equalizer(w - 32.0, 9.0, 18.0, 14.0, c.t, m.playing, acc),
+        None => cv.equalizer(w - 32.0, 9.0, 18.0, 14.0, c.t, m.playing, c.bands, acc),
     }
 }
 
@@ -227,7 +234,7 @@ fn music_lyric(cv: &mut Canvas, c: &Ctx, w: f32, h: f32) {
     let Some(m) = &c.snap.media else { return idle(cv, c, w, h) };
     let acc = c.accent();
     art_or_note(cv, m, 9.0, 6.0, 20.0, 6.0, acc);
-    cv.equalizer(w - 32.0, 9.0, 18.0, 14.0, c.t, m.playing, acc);
+    cv.equalizer(w - 32.0, 9.0, 18.0, 14.0, c.t, m.playing, c.bands, acc);
     let (x0, x1) = (40.0, w - 42.0);
     let line = if c.lyric.is_empty() { "♪".to_string() } else { cv.fit(12.5, Weight::Semibold, c.lyric, x1 - x0) };
     cv.text_center((x0 + x1) / 2.0, h / 2.0 + 4.5, 12.5, Weight::Semibold, WHITE.a(0.95), &line);
@@ -267,7 +274,7 @@ fn hud(cv: &mut Canvas, c: &Ctx, kind: Hud, w: f32, h: f32) {
             cv.marquee(72.0, w - 52.0, 33.0, 14.0, Weight::Semibold, WHITE, &m.title, c.t);
             let artist = cv.fit(12.0, Weight::Regular, &m.artist, w - 52.0 - 72.0);
             cv.text(72.0, 52.0, 12.0, Weight::Regular, GRAY, &artist);
-            cv.equalizer(w - 38.0, 26.0, 22.0, 20.0, c.t, m.playing, acc);
+            cv.equalizer(w - 38.0, 26.0, 22.0, 20.0, c.t, m.playing, c.bands, acc);
         }
         Hud::TimerDone => {
             let pulse = 0.55 + 0.45 * (c.t * 6.0).sin().abs();
@@ -393,6 +400,7 @@ fn tab_label(t: Tab) -> &'static str {
     match t {
         Tab::Home => "Beranda",
         Tab::System => "Sistem",
+        Tab::Control => "Kontrol",
         Tab::Tools => "Alat",
         Tab::Clip => "Clip",
         Tab::Shelf => "Shelf",
@@ -403,10 +411,10 @@ fn tab_label(t: Tab) -> &'static str {
 fn header(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
     let base = 25.5;
     // Left: weather (or the date when there is none).
-    match &c.snap.weather {
+    let left = match &c.snap.weather {
         Some(wx) => {
             cv.weather(PAD + 8.0, 21.0, 17.0, wx.code, wx.is_day);
-            cv.text(PAD + 19.0, base, 12.0, Weight::Semibold, WHITE, &format!("{:.0}°", wx.temp));
+            PAD + 19.0 + cv.text(PAD + 19.0, base, 12.0, Weight::Semibold, WHITE, &format!("{:.0}°", wx.temp))
         }
         None => {
             let date = format!(
@@ -414,9 +422,9 @@ fn header(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
                 system::DAYS_SHORT[c.clock.wDayOfWeek as usize % 7],
                 c.clock.wDay
             );
-            cv.text(PAD, base, 12.0, Weight::Regular, GRAY, &date);
+            PAD + cv.text(PAD, base, 12.0, Weight::Regular, GRAY, &date)
         }
-    }
+    };
 
     // Right: time, battery, Bluetooth battery, privacy indicators.
     let mut r = w - PAD;
@@ -448,6 +456,7 @@ fn header(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
         }
         if !c.snap.mic_apps.is_empty() {
             cv.mic(r - 6.0, 21.0, 14.0, false, ORANGE);
+            r -= 16.0;
         }
     }
 
@@ -466,9 +475,18 @@ fn header(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
                 (*t, l)
             })
             .collect();
-        let widths: Vec<f32> = labels.iter().map(|(_, l)| cv.measure(11.0, Weight::Semibold, l) + 18.0).collect();
-        let total: f32 = widths.iter().sum::<f32>() + 4.0 * (widths.len() as f32 - 1.0);
-        let mut tx = w / 2.0 - total / 2.0;
+        // Center the pills on the notch; when the side items leave too
+        // little room, tighten the padding and then slide them toward the
+        // freer side so nothing overlaps.
+        let text_w: Vec<f32> = labels.iter().map(|(_, l)| cv.measure(11.0, Weight::Semibold, l)).collect();
+        let gaps = 4.0 * (labels.len() as f32 - 1.0);
+        let (lo, hi) = (left + 10.0, r - 6.0);
+        let half_room = (w / 2.0 - lo).min(hi - w / 2.0);
+        let text_total: f32 = text_w.iter().sum();
+        let pad = ((2.0 * half_room - text_total - gaps) / labels.len() as f32).clamp(10.0, 18.0);
+        let widths: Vec<f32> = text_w.iter().map(|t| t + pad).collect();
+        let total: f32 = widths.iter().sum::<f32>() + gaps;
+        let mut tx = (w / 2.0 - total / 2.0).max(lo).min(hi - total);
         for ((t, l), tw) in labels.iter().zip(widths) {
             let active = *t == c.tab;
             let bg = if active {
@@ -533,7 +551,7 @@ fn media_block(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, m: &Media, w: f32) {
     let x0 = PAD + art + 16.0;
     let x1 = w - PAD;
     cv.marquee(x0, x1 - 30.0, 64.0, 16.0, Weight::Semibold, WHITE, &m.title, c.t);
-    cv.equalizer(x1 - 18.0, 52.0, 18.0, 14.0, c.t, m.playing, acc);
+    cv.equalizer(x1 - 18.0, 52.0, 18.0, 14.0, c.t, m.playing, c.bands, acc);
     let artist = cv.fit(13.0, Weight::Regular, &m.artist, x1 - x0);
     cv.text(x0, 82.0, 13.0, Weight::Regular, GRAY, &artist);
 
@@ -720,6 +738,83 @@ fn system_tab(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
         sparkline(cv, px + cw - 44.0, y + 12.0, 34.0, 22.0, &s.ping_hist, col);
     } else {
         chip(cv, px, y, cw, ch, "PING", "Nonaktif", false);
+    }
+}
+
+// ---------------- Kontrol ----------------
+
+fn control_tab(cv: &mut Canvas, c: &Ctx, btn: &mut Buttons, w: f32) {
+    let s = c.snap;
+    let acc = c.default_accent;
+
+    // Row 1: quick toggles. Lit tiles are on.
+    let n = 5.0;
+    let gap = 8.0;
+    let tw = (w - 2.0 * PAD - gap * (n - 1.0)) / n;
+    let (y, th) = (42.0, 44.0);
+    let radio = |v: Option<bool>| match v {
+        Some(true) => (Some(true), "Nyala"),
+        Some(false) => (Some(false), "Mati"),
+        None => (None, "Tidak ada"),
+    };
+    let tiles = [
+        (Toggle::Wifi, "WI-FI", radio(s.quick.wifi)),
+        (Toggle::Bluetooth, "BLUETOOTH", radio(s.quick.bluetooth)),
+        (Toggle::Dark, "TEMA", (Some(s.quick.dark), if s.quick.dark { "Gelap" } else { "Terang" })),
+        (Toggle::Awake, "LAYAR", (Some(c.awake), if c.awake { "Tetap nyala" } else { "Normal" })),
+        (Toggle::Lock, "KUNCI PC", (Some(false), "Kunci")),
+    ];
+    for (i, (t, label, (state, value))) in tiles.into_iter().enumerate() {
+        let x = PAD + i as f32 * (tw + gap);
+        let hot = c.is_hot(Action::Quick(t));
+        let on = state == Some(true);
+        let bg = if on { acc.a(if hot { 1.0 } else { 0.88 }) } else { WHITE.a(if hot { 0.14 } else { 0.07 }) };
+        cv.rrect(x, y, tw, th, 12.0, bg);
+        let fg = if state.is_none() { GRAY } else { WHITE };
+        let l = cv.fit(9.5, Weight::Semibold, label, tw - 20.0);
+        cv.text(x + 11.0, y + 17.0, 9.5, Weight::Semibold, if on { WHITE.a(0.8) } else { GRAY }, &l);
+        let v = cv.fit(12.5, Weight::Semibold, value, tw - 20.0);
+        cv.text(x + 11.0, y + 34.0, 12.5, Weight::Semibold, fg, &v);
+        if state.is_some() {
+            btn.push((cv.phys(x, y, tw, th), Action::Quick(t)));
+        }
+    }
+
+    // Per-app volume, two columns of three.
+    let top = 104.0;
+    cv.text(PAD, top, 9.5, Weight::Semibold, GRAY, "VOLUME APP · klik ikon untuk mute, scroll untuk atur");
+    if s.apps.is_empty() {
+        cv.text(PAD, top + 34.0, 12.0, Weight::Regular, GRAY, "Belum ada app yang memutar suara.");
+        return;
+    }
+    let colw = (w - 2.0 * PAD - 18.0) / 2.0;
+    let rh = 32.0;
+    for (i, (name, a)) in s.apps.iter().take(6).enumerate() {
+        let x = PAD + (i % 2) as f32 * (colw + 18.0);
+        let y = top + 10.0 + (i / 2) as f32 * rh;
+        let icon = c.app_icons.get(&a.path).and_then(|o| o.as_ref());
+        let hot_icon = c.is_hot(Action::AppMute(i));
+        let sz = if hot_icon { 24.0 } else { 22.0 };
+        cv.alpha_scope(if a.muted { 0.35 } else { 1.0 }, |cv| {
+            icon_or_letter(cv, icon, name, x + 11.0 - sz / 2.0, y + 13.0 - sz / 2.0, sz, 5.0, acc);
+        });
+        btn.push((cv.phys(x - 2.0, y, 28.0, 26.0), Action::AppMute(i)));
+
+        let sx = x + 32.0;
+        let sw = colw - 32.0;
+        let pct = if a.muted { "Mute".to_string() } else { format!("{:.0}%", a.volume * 100.0) };
+        let pw = cv.text_right(x + colw, y + 10.0, 10.5, Weight::Semibold, if a.muted { RED } else { GRAY }, &pct);
+        let n = cv.fit(11.0, Weight::Semibold, name, sw - pw - 8.0);
+        cv.text(sx, y + 10.0, 11.0, Weight::Semibold, if a.active { WHITE } else { WHITE.a(0.6) }, &n);
+        let hot = c.is_hot(Action::AppVol(i));
+        let bh = if hot { 6.0 } else { 4.0 };
+        let by = y + 19.0 - bh / 2.0;
+        cv.rrect(sx, by, sw, bh, bh / 2.0, WHITE.a(0.12));
+        let fill = if a.muted { 0.0 } else { a.volume.clamp(0.0, 1.0) };
+        if fill > 0.0 {
+            cv.rrect(sx, by, (sw * fill).max(bh), bh, bh / 2.0, if a.active { acc } else { WHITE.a(0.55) });
+        }
+        btn.push((cv.phys(sx, y + 6.0, sw, 22.0), Action::AppVol(i)));
     }
 }
 
